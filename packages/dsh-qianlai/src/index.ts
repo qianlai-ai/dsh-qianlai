@@ -1362,9 +1362,22 @@ export function apply(ctx: Context, config: Config = {}): void {
         {
           date: str('业务日期，YYYY-MM-DD'),
           summary: str('摘要，一句话说清这笔是什么'),
-          eventKind: str('业务种类代号'),
+          eventKind: str('业务种类代号（常规规则或受控手工调整 manual.adjustment）'),
           facts: stringMap('情况代号 → 取值，不用再写 event.kind'),
           amounts: stringMap('金额来源 → 金额（元，两位小数）'),
+          adjustmentLegs: {
+            type: 'array',
+            description: '仅 eventKind 为 manual.adjustment 时必填：显式借贷分录（科目须在会计包目录内且借贷平衡）',
+            items: {
+              type: 'object',
+              properties: {
+                direction: { type: 'string', enum: ['debit', 'credit'], description: '借方 debit 或贷方 credit' },
+                subjectCode: str('会计科目编码'),
+                amount: str('金额（元，两位小数）'),
+              },
+              required: ['direction', 'subjectCode', 'amount'],
+            },
+          },
           evidenceRoles: { type: 'array', items: { type: 'string' }, description: '老板手上确实有的凭据种类' },
           invoiceNumber: str('核过的发票号码'),
           statementLineIds: { type: 'array', items: { type: 'integer' }, description: '对应的流水行 lineId' },

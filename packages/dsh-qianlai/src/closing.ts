@@ -190,9 +190,15 @@ function runChecks(store: BookStore, pack: LoadedPack, periodKey: string, startM
       case 'closing_item_pending': {
         const item = { kind: b.kind, itemId: b.itemId, itemName: itemName(b.itemId) }
         const guide = postingGuide(pack.payload, b.itemId)
-        if (guide.accepted && guide.variants?.length && guide.variants.every(v => v.supported === false)) {
-          const reasons = [...new Set(guide.variants.map(v => v.reason))]
-          return { ...item, requiresManualReview: true, message: reasons.join(' ') }
+        if (guide.accepted && guide.variants?.length) {
+          const unsupported = guide.variants.filter(
+            (v): v is typeof v & { supported: false; reason: string } =>
+              'supported' in v && v.supported === false && 'reason' in v && typeof v.reason === 'string',
+          )
+          if (unsupported.length === guide.variants.length) {
+            const reasons = [...new Set(unsupported.map(v => v.reason))]
+            return { ...item, requiresManualReview: true, message: reasons.join(' ') }
+          }
         }
         return item
       }
