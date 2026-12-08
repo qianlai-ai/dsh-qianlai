@@ -122,6 +122,17 @@ function normalizeMoney(raw: string | undefined): string | undefined {
   return cents !== undefined ? formatCents(cents) : undefined
 }
 
+/** 纯字符串小数转百分比，彻底避免 JS 浮点乘法误差（如 0.07 * 100 === 7.000000000000001）。 */
+function formatDecimalTaxRate(rawRate: string): string {
+  const trimmed = rawRate.trim()
+  const match = /^0?\.(\d+)$/.exec(trimmed)
+  if (!match) return trimmed
+  const padded = match[1]!.padEnd(2, '0')
+  const intPart = padded.slice(0, 2).replace(/^0+(?=\d)/, '') || '0'
+  const fracPart = padded.slice(2).replace(/0+$/, '')
+  return fracPart ? `${intPart}.${fracPart}%` : `${intPart}%`
+}
+
 function verifyInvoiceAmounts(inv: {
   amountExclTax?: string
   taxAmount?: string
@@ -174,9 +185,7 @@ export function extractInvoiceFromXml(xmlText: string, engine: 'xml' | 'ofd' = '
   )
   const chineseTotal = firstXmlTag(xmlText, ['TotalTax-includedAmountInChinese', 'TotalTaxIncludedAmountInChinese', 'JshjDx'])
   const rawRate = firstXmlTag(xmlText, ['TaxRate', 'Slv'])
-  const taxRate = rawRate
-    ? (/^0?\.\d+$/.test(rawRate) ? `${Number(rawRate) * 100}%` : rawRate)
-    : undefined
+  const taxRate = rawRate ? formatDecimalTaxRate(rawRate) : undefined
 
   if (!invoiceNumber && !totalInclTax && !buyerName && !sellerName) return undefined
 
@@ -243,11 +252,19 @@ export function extractZipEntries(bytes: Uint8Array): Map<string, Buffer> {
     if (dataEnd > buf.length) continue
 
     const raw = buf.subarray(dataStart, dataEnd)
+    const remainingBudget = MAX_ZIP_TOTAL_BYTES - totalBytes
+    if (remainingBudget <= 0) break
     let decoded: Buffer
     if (method === 0) {
+      if (raw.length > MAX_ZIP_ENTRY_BYTES || raw.length > remainingBudget) continue
       decoded = Buffer.from(raw)
     } else if (method === 8) {
-      decoded = inflateRawSync(raw, { maxOutputLength: MAX_ZIP_ENTRY_BYTES })
+      try {
+        decoded = inflateRawSync(raw, { maxOutputLength: Math.min(MAX_ZIP_ENTRY_BYTES, remainingBudget) })
+      } catch {
+        // 损坏的 Deflate 流或伪造未压缩长度的 zip-bomb，跳过该条目避免崩溃主线程
+        continue
+      }
     } else {
       continue
     }
@@ -550,7 +567,7 @@ export function extractTrialBalanceFromPdfLayout(layout: PdfPageLayout, rawText:
   const creditX = subHeaders.find(t => t.text === '贷方')?.x
   if (debitX === undefined || creditX === undefined) return undefined
 
-  const headerBottomY = Math.min(debitX, creditX) ? subHeaders[0]!.y : closingHeader.y - 20
+  const headerBottomY = subHeaders.length > 0 ? Math.min(...subHeaders.map(t => t.y)) : closingHeader.y - 20
   const totalToken = layout.tokens
     .filter(t => t.y < headerBottomY && /^合/.test(t.text) && t.x < debitX)
     .sort((a, b) => b.y - a.y)[0]

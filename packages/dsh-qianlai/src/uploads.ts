@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { readFileSync, realpathSync, statSync } from 'node:fs'
-import { basename, extname, join, sep } from 'node:path'
+import { basename, extname, join } from 'node:path'
 import { Worker } from 'node:worker_threads'
 
 import { extractInvoiceFromXml, extractSocialProofFromText, parseOfdDocument } from './document-extractors.js'
@@ -26,6 +26,20 @@ export function materialSource(bytes: Uint8Array, ext: string, name: string): Ma
   }
 }
 
+export function isPathWithinRoot(
+  targetPath: string,
+  rootPath: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  const pathSep = platform === 'win32' ? '\\' : '/'
+  const normalize = (p: string) => {
+    const unified = platform === 'win32' ? p.replaceAll('/', '\\').toLowerCase() : p
+    return unified.endsWith(pathSep) ? unified : unified + pathSep
+  }
+  const normalizedTarget = platform === 'win32' ? targetPath.replaceAll('/', '\\').toLowerCase() : targetPath
+  return normalizedTarget.startsWith(normalize(rootPath))
+}
+
 /** Read only received attachments. Parsing never runs inside a book write transaction. */
 export async function readUpload(
   dshHome: string, path: string, options: UploadOptions = {}, signal?: AbortSignal,
@@ -40,7 +54,7 @@ export async function readUpload(
   try {
     real = realpathSync(path)
     const root = realpathSync(join(dshHome, 'attachments'))
-    if (!real.startsWith(root + sep)) return refuse('FILE_OUTSIDE_UPLOADS', '只能读老板在对话里上传的文件。')
+    if (!isPathWithinRoot(real, root)) return refuse('FILE_OUTSIDE_UPLOADS', '只能读老板在对话里上传的文件。')
     const stat = statSync(real)
     if (!stat.isFile()) return refuse('FILE_NOT_FOUND', '附件路径不是文件。')
     if (stat.size > MAX_MATERIAL_BYTES) return refuse('FILE_TOO_LARGE', '文件超过 8 MB，请按月份或页码拆分后上传。')
@@ -118,7 +132,12 @@ async function parseUpload(bytes: Buffer, ext: string, options: UploadOptions, s
       (ext === '.pdf' && !bytes.subarray(0, 1024).includes(Buffer.from('%PDF-'))))
     return refuse('FILE_FORMAT_MISMATCH', '文件内容与扩展名不符。请重新导出有效的 XLS/XLSX/PDF/OFD 文件，不要只修改文件名。')
   if (ext === '.ofd') {
-    const parsed = parseOfdDocument(bytes)
+    let parsed: ReturnType<typeof parseOfdDocument>
+    try {
+      parsed = parseOfdDocument(bytes)
+    } catch {
+      return refuse('FILE_PARSE_FAILED', '这份 OFD 文件压缩结构损坏或超出安全解压限制，请重新导出后上传。')
+    }
     if (!parsed) return refuse('FILE_PARSE_FAILED', '未能从这份 OFD 文件中读取有效发票或文本内容。')
     return {
       accepted: true,

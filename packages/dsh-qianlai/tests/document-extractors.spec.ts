@@ -12,7 +12,7 @@ import {
   extractTrialBalanceFromPdfLayout,
   parseOfdDocument,
 } from '../src/document-extractors.js'
-import { readUpload } from '../src/uploads.js'
+import { isPathWithinRoot, readUpload } from '../src/uploads.js'
 
 /** 构造合法的最小标准 ZIP（用于合成 OFD 测试归档，零外部依赖）。 */
 function buildSyntheticZip(files: readonly { name: string; content: Buffer; deflate?: boolean }[]): Buffer {
@@ -259,5 +259,58 @@ describe('R-1 零费用数电票 XML/OFD 直读与 PDF 坐标级结构化提取'
       personalTotal: '900.00',
       total: '3600.00',
     })
+  })
+
+  it('P1 加固：税率小数无浮点污染、余额表 headerBottomY 取子表头最低 Y、损坏 OFD 不崩溃且 Windows 路径忽略大小写', async () => {
+    // 1. 浮点易错税率 0.07 / 0.14 / 0.015 精确格式化
+    for (const [raw, expected] of [['0.07', '7%'], ['0.14', '14%'], ['0.015', '1.5%'], ['0.0056', '0.56%']] as const) {
+      const xml = SAMPLE_INVOICE_XML.replace('<TaxRate>0.01</TaxRate>', `<TaxRate>${raw}</TaxRate>`)
+      expect(extractInvoiceFromXml(xml)?.taxRate).toBe(expected)
+    }
+
+    // 2. 余额表借贷子表头高度交错时，headerBottomY 正确取两者最低 Y
+    const staggeredTb = [
+      { x: 249, y: 792, text: '科 目 余 额 表' },
+      { x: 46, y: 708, text: '科目编码' },
+      { x: 459, y: 720, text: '期末余额' },
+      { x: 471, y: 700, text: '借方' },
+      { x: 526, y: 690, text: '贷方' },
+      { x: 53, y: 660, text: '1002' },
+      { x: 98, y: 660, text: '银行存款' },
+      { x: 461, y: 660, text: '10,000.00' },
+      { x: 53, y: 630, text: '4001' },
+      { x: 98, y: 630, text: '实收资本' },
+      { x: 516, y: 630, text: '10,000.00' },
+    ]
+    expect(extractTrialBalanceFromPdfLayout({ width: 596, height: 843, tokens: staggeredTb }, staggeredTb.map(t => t.text).join('\n')))
+      .toMatchObject({ verified: true, debitTotal: '10000.00', creditTotal: '10000.00' })
+
+    // 3. 损坏 deflate 流的 OFD 不抛未捕获异常
+    const goodOfd = buildSyntheticZip([
+      { name: 'Doc_0/Attachs/original_invoice.xml', content: Buffer.from(SAMPLE_INVOICE_XML, 'utf8'), deflate: true },
+    ])
+    // 破坏第一个条目压缩载荷字节（保持 ZIP 头有效）
+    const corruptOfd = Buffer.from(goodOfd)
+    const payloadOffset = 30 + Buffer.byteLength('Doc_0/Attachs/original_invoice.xml', 'utf8')
+    corruptOfd.fill(0xff, payloadOffset, payloadOffset + 16)
+    expect(() => parseOfdDocument(corruptOfd)).not.toThrow()
+    expect(parseOfdDocument(corruptOfd)).toBeUndefined()
+
+    const dir = mkdtempSync(join(tmpdir(), 'qianlai-p1-ofd-'))
+    try {
+      const uploads = join(dir, 'attachments')
+      mkdirSync(uploads, { recursive: true })
+      const corruptPath = join(uploads, 'corrupt.ofd')
+      writeFileSync(corruptPath, corruptOfd)
+      expect(await readUpload(dir, corruptPath)).toMatchObject({ accepted: false, code: 'FILE_PARSE_FAILED' })
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+
+    // 4. Windows 路径 startsWith 大小写不敏感，POSIX 保持大小写敏感
+    expect(isPathWithinRoot('D:\\DSH\\Attachments\\inv.pdf', 'd:\\dsh\\attachments', 'win32')).toBe(true)
+    expect(isPathWithinRoot('D:\\DSH\\attachments-other\\inv.pdf', 'd:\\dsh\\attachments', 'win32')).toBe(false)
+    expect(isPathWithinRoot('/tmp/DSH/attachments/inv.pdf', '/tmp/dsh/attachments', 'linux')).toBe(false)
+    expect(isPathWithinRoot('/tmp/dsh/attachments/inv.pdf', '/tmp/dsh/attachments', 'linux')).toBe(true)
   })
 })
