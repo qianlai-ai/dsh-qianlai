@@ -915,9 +915,9 @@ export function apply(ctx: Context, config: Config = {}): void {
         {},
         [],
         () => {
-          const status = bookStatus(store)
-          const onboardingStatus = onboardingBookStatus(store)
           const now = new Date()
+          const status = bookStatus(store, { pack, now, includeDeadlines: false })
+          const onboardingStatus = onboardingBookStatus(store)
           return { ...status, businessDate: todayInChina(now), onboardingEntry: onboarding.entryState(),
             currentWork: currentWork(store, pack, now), ...(onboardingStatus ? { onboarding: onboardingStatus } : {}) }
         },

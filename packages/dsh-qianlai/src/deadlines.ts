@@ -27,6 +27,11 @@ const DEADLINE_TAX_KIND: Readonly<Record<string, string>> = {
   'cit.annual': 'income-annual',
 }
 
+/** 将会计包申报期限 id 映射到税种回执类别，供去重与联动使用。 */
+export function deadlineTaxKind(deadlineId: string): string | undefined {
+  return DEADLINE_TAX_KIND[deadlineId]
+}
+
 export interface RecordedFilingReceipt {
   readonly kind: string
   readonly periodKey: string

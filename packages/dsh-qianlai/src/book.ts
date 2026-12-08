@@ -11,12 +11,17 @@ import { bankAccounts, unrecordedStatementLines } from './statements.js'
 import type { BookStore, SubjectMovement } from './store.js'
 
 /** 账本现在是什么样：哪家企业、是不是样本账、记到哪个月、结到哪个月、还有什么没处理、近期要办的事。 */
-export function bookStatus(store: BookStore, deadlines?: { pack: LoadedPack; now: Date }) {
+export function bookStatus(
+  store: BookStore,
+  options?: { pack: LoadedPack; now?: Date; includeDeadlines?: boolean },
+) {
   const company = store.company()
   if (!company) return refuse('NO_BOOK', '本机还没有账本。')
   const facts = effectiveCompanyFacts(store)
-  const registration = bankRegistrationView(store, todayInChina(deadlines?.now ?? new Date()))
-  const advances = deadlines && !company.isSample ? readPersonalAdvances(store, deadlines.pack.payload) : undefined
+  const effectiveNow = options?.now ?? new Date()
+  const registration = bankRegistrationView(store, todayInChina(effectiveNow))
+  const advances = options?.pack && !company.isSample ? readPersonalAdvances(store, options.pack.payload) : undefined
+  const includeDeadlines = Boolean(options?.pack && options?.now && options.includeDeadlines !== false)
   return {
     accepted: true as const,
     company: company.name,
@@ -50,7 +55,9 @@ export function bookStatus(store: BookStore, deadlines?: { pack: LoadedPack; now
       : {}),
     recentWork: store.workEvents(undefined, 5),
     continuation: 'recentWork 是同一本机账本的业务记录，笔记未核实，preview 不代表已记账或已获确认；有记录时先核对当前事项再继续，不重复已完成操作。更多记录可用 moneycome_work_progress 分页读取。',
-    ...(deadlines ? { businessDate: todayInChina(deadlines.now), dueSoon: dueSoon(store, deadlines.pack, deadlines.now) } : {}),
+    ...(includeDeadlines
+      ? { businessDate: todayInChina(options!.now!), dueSoon: dueSoon(store, options!.pack, options!.now!) }
+      : {}),
   }
 }
 
