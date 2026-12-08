@@ -595,6 +595,18 @@ export class CompanyOnboarding {
   }
 
   status(): OnboardingView {
+    // 已有最新结构草稿时走非阻塞只读快照，避免 UI 轮询抢占写锁；仅首次初始化或旧草稿迁移时才升级为写事务。
+    const existing = this.store.readTransaction(() => {
+      const saved = this.store.companyOnboarding()
+      if (!saved) return undefined
+      if (saved.enterprise && !Object.hasOwn(saved.enterprise, 'incomeMethod')) return undefined
+      const enterprise = saved.enterprise
+      if (enterprise?.business.includes('none') && enterprise.business.some(value => value !== 'none')) {
+        enterprise.business = enterprise.business.filter(value => value !== 'none')
+      }
+      return this.view(saved)
+    })
+    if (existing) return existing
     return this.store.transaction(() => this.view(this.record()))
   }
 

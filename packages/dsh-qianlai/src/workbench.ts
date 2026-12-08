@@ -6,6 +6,7 @@ import { closingCheck } from './closing.js'
 import { effectiveCompanyFacts, onboardingBookStatus } from './company-onboarding.js'
 import { currentWork, pendingPayrollPeriod, pendingTaxReview, staleFinancialReport } from './current-work.js'
 import { deadlineTaxKind, recordedFilingReceipts, registeredVatCadence, upcomingDeadlines } from './deadlines.js'
+import { bankSubjectCode, payrollAndSocialEventKinds } from './pack-meta.js'
 import type { LoadedPack } from './pack.js'
 import { reviewPayroll } from './payroll-work.js'
 import { monthRange, PERIOD_KEY, previousPeriod, todayInChina } from './period.js'
@@ -245,8 +246,12 @@ function pickDefaultPeriod(store: BookStore, periods: readonly string[], startMo
   return earliestOpen ?? periods[0] ?? currentMonth
 }
 
-/** 聚合本机账本真实状态，驱动方案 C v2（顶部进度丸、输入框行动条、右侧极简首页与 5 个二级子页）。完全只读。 */
+/** 聚合本机账本真实状态，驱动方案 C v2（顶部进度丸、输入框行动条、右侧极简首页与 5 个二级子页）。完全只读，使用 WAL 非阻塞只读快照事务。 */
 export function readWorkbench(store: BookStore, pack: LoadedPack, now: Date, requestedPeriod?: string): WorkbenchSnapshot {
+  return store.readTransaction(() => readWorkbenchSnapshot(store, pack, now, requestedPeriod))
+}
+
+function readWorkbenchSnapshot(store: BookStore, pack: LoadedPack, now: Date, requestedPeriod?: string): WorkbenchSnapshot {
   const businessDate = todayInChina(now)
   const currentMonth = businessDate.slice(0, 7)
   const company = store.company()
@@ -369,10 +374,11 @@ export function readWorkbench(store: BookStore, pack: LoadedPack, now: Date, req
   })
   const advancesSummary = readPersonalAdvances(store, pack.payload, { periodKey: activePeriod })
   const advanceSubjectCode = advancesSummary.liabilitySubjectCode
+  const bankSubject = bankSubjectCode(pack.payload)
   const hasPersonalAdvance = advancesSummary.items.length > 0 || (
     Boolean(advanceSubjectCode) && vouchers.some(v =>
       v.legs.some(l => l.subjectCode === advanceSubjectCode && l.direction === 'credit') &&
-      !v.legs.some(l => l.subjectCode === '1002'),
+      (!bankSubject || !v.legs.some(l => l.subjectCode === bankSubject)),
     )
   )
   const personalAdvanceNote = hasPersonalAdvance
@@ -388,8 +394,9 @@ export function readWorkbench(store: BookStore, pack: LoadedPack, now: Date, req
   const payrollMatches = payrollInfo && 'accepted' in payrollInfo && payrollInfo.accepted && 'suggestedStatementMatches' in payrollInfo
     ? payrollInfo.suggestedStatementMatches.length
     : 0
-  const payrollVouchers = vouchers.filter(v => v.eventKind === 'payroll' || v.eventKind === 'closing.payroll_accrual')
-  const payrollPaidPosted = payrollVouchers.some(v => v.eventKind === 'payroll')
+  const { payrollPaid, payrollAccrual, socialPaid, socialAccrual } = payrollAndSocialEventKinds(pack.payload)
+  const payrollVouchers = vouchers.filter(v => payrollPaid.has(v.eventKind) || payrollAccrual.has(v.eventKind))
+  const payrollPaidPosted = payrollVouchers.some(v => payrollPaid.has(v.eventKind))
   const insuranceStatus = activePeriod >= company.accountingStartMonth
     ? reviewBenefit(store, { action: 'status', benefit: 'insurance', periodKey: activePeriod }, now)
     : null
@@ -408,14 +415,8 @@ export function readWorkbench(store: BookStore, pack: LoadedPack, now: Date, req
   const housingPeopleCount = housingStatus && 'accepted' in housingStatus && housingStatus.accepted && 'people' in housingStatus
     ? housingStatus.people.filter(p => p.status !== 'failed').length
     : 0
-  const socialVouchers = vouchers.filter(v =>
-    v.eventKind === 'social_insurance' ||
-    v.eventKind === 'housing_fund' ||
-    v.eventKind === 'closing.social_accrual' ||
-    v.eventKind === 'closing.social_insurance_accrual' ||
-    v.eventKind === 'closing.housing_fund_accrual',
-  )
-  const socialPaidPosted = socialVouchers.some(v => v.eventKind === 'social_insurance' || v.eventKind === 'housing_fund')
+  const socialVouchers = vouchers.filter(v => socialPaid.has(v.eventKind) || socialAccrual.has(v.eventKind))
+  const socialPaidPosted = socialVouchers.some(v => socialPaid.has(v.eventKind))
   const hasBenefitActivity = Boolean(insuranceContribution || housingContribution || insurancePeopleCount > 0 || housingPeopleCount > 0)
   const hasSocial = hasBenefitActivity || socialVouchers.length > 0 || (draft?.payroll?.social ? draft.payroll.social !== 'none' : hasPayroll)
   const socialDone = Boolean(insuranceContribution?.paid || housingContribution?.paid)

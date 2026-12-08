@@ -86,6 +86,23 @@ const CRITICAL_WRITES = new Set([
   'moneycome_open_book', 'moneycome_set_opening_balances', 'moneycome_record_entry',
   'moneycome_void_voucher', 'moneycome_reverse_voucher', 'moneycome_close_period',
 ])
+/** 严格只读的同步工具集合：走 WAL 非阻塞 BEGIN DEFERRED 只读快照事务，不抢写锁。 */
+const READ_ONLY_TOOLS = new Set([
+  'moneycome_book_status',
+  'moneycome_read_balances',
+  'moneycome_read_profit',
+  'moneycome_financial_statements',
+  'moneycome_list_vouchers',
+  'moneycome_posting_guide',
+  'moneycome_upcoming',
+  'moneycome_quarter_filing_prep',
+  'moneycome_closing_check',
+  'moneycome_unrecorded_statement_lines',
+  'moneycome_work_progress',
+  'moneycome_material_archive',
+  'moneycome_receipt_match',
+  'moneycome_export_review_pack',
+])
 const POST_ENTRY = '确认记账'
 const DEFER_ENTRY = '暂缓记账'
 
@@ -682,8 +699,12 @@ export function apply(ctx: Context, config: Config = {}): void {
                 }
               }
             }
-            // 整个工具调用放在一个写事务里：另一个进程开着同一本账时，两边的检查和写入不会交错。
-            return store.transaction(() => {
+            // 纯读工具走 WAL 非阻塞只读快照事务（BEGIN DEFERRED）；写操作放进 BEGIN IMMEDIATE 写事务，消除跨连接写锁争抢。
+            const isReadOnly = READ_ONLY_TOOLS.has(name) && !critical && !WORK_OPERATIONS.has(name) && !tracksMatter && !receiptKey
+            const runInTransaction = isReadOnly
+              ? store.readTransaction.bind(store)
+              : store.transaction.bind(store)
+            return runInTransaction(() => {
               if (critical) {
                 const cached = previous()
                 if (cached !== undefined) return cached
